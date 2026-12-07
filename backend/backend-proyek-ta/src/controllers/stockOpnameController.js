@@ -46,34 +46,48 @@ const handleError = (res, error, label) =>
 
 // POST /api/stock-opnames — Pencatatan Hitung Fisik Opname (Role: Admin & Owner)
 const createOpname = async (req, res) => {
+  const userId = getActorId(req);
+  if (!userId) return fail(res, 401, 'Identitas pengguna tidak terdeteksi.');
+
+  const body = req.body || {};
+  const { product_id, physical_stock } = body;
+  const notes = typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim() : null;
+
+  if (!isPositiveInt(product_id)) {
+    return fail(res, 400, 'Produk wajib dipilih.');
+  }
+  if (!isNonNegInt(physical_stock)) {
+    return fail(
+      res,
+      400,
+      'Stok fisik wajib berupa bilangan bulat 0 atau lebih (tidak boleh negatif).'
+    );
+  }
+
+  const productId = Number(product_id);
+  const physicalStock = Number(physical_stock);
+
+  const conn = await db.getConnection();
   try {
-    const userId = getActorId(req);
-    if (!userId) return fail(res, 401, 'Identitas pengguna tidak terdeteksi.');
+    await conn.beginTransaction();
 
-    const body = req.body || {};
-    const { product_id, physical_stock } = body;
-    const notes = typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim() : null;
-
-    if (!isPositiveInt(product_id)) {
-      return fail(res, 400, 'Produk wajib dipilih.');
-    }
-    if (!isNonNegInt(physical_stock)) {
-      return fail(
-        res,
-        400,
-        'Stok fisik wajib berupa bilangan bulat 0 atau lebih (tidak boleh negatif).'
-      );
-    }
-
-    const productId = Number(product_id);
-    const physicalStock = Number(physical_stock);
-
-    const [prodRows] = await db.execute(
-      'SELECT id, name, current_stock FROM products WHERE id = ? LIMIT 1',
+    const [prodRows] = await conn.execute(
+      'SELECT id, name, current_stock FROM products WHERE id = ? FOR UPDATE',
       [productId]
     );
     if (prodRows.length === 0) {
-      return fail(res, 404, 'Produk tidak ditemukan.');
+      throw new HttpError(404, 'Produk tidak ditemukan.');
+    }
+
+    const [pendingRows] = await conn.execute(
+      "SELECT id FROM stock_opnames WHERE product_id = ? AND status = 'pending' LIMIT 1 FOR UPDATE",
+      [productId]
+    );
+    if (pendingRows.length > 0) {
+      throw new HttpError(
+        409,
+        'Masih terdapat pengajuan stok opname berstatus pending untuk produk ini.'
+      );
     }
 
     const product = prodRows[0];
@@ -81,7 +95,7 @@ const createOpname = async (req, res) => {
     const difference = Number(physicalStock) - Number(systemStock);
     const opnameCode = generateOpnameCode();
 
-    const [insertResult] = await db.execute(
+    const [insertResult] = await conn.execute(
       `INSERT INTO stock_opnames
         (opname_code, product_id, system_stock, physical_stock, notes, status, checked_by)
        VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
@@ -90,12 +104,17 @@ const createOpname = async (req, res) => {
 
     const opnameId = insertResult.insertId;
 
-    await logAudit({
-      userId: Number(userId),
-      action: 'SUBMIT_STOCK_OPNAME',
-      endpoint: '/api/stock-opnames',
-      description: `Pengajuan stok opname ${opnameCode} untuk ${product.name} (Sistem: ${systemStock}, Fisik: ${physicalStock}, Selisih: ${difference})`,
-    });
+    await logAudit(
+      {
+        userId: Number(userId),
+        action: 'SUBMIT_STOCK_OPNAME',
+        endpoint: '/api/stock-opnames',
+        description: `Pengajuan stok opname ${opnameCode} untuk ${product.name} (Sistem: ${systemStock}, Fisik: ${physicalStock}, Selisih: ${difference})`,
+      },
+      conn
+    );
+
+    await conn.commit();
 
     return res.status(201).json({
       success: true,
@@ -112,7 +131,10 @@ const createOpname = async (req, res) => {
       },
     });
   } catch (error) {
+    await conn.rollback();
     return handleError(res, error, 'createOpname');
+  } finally {
+    conn.release();
   }
 };
 
@@ -152,7 +174,7 @@ const approveOpname = async (req, res) => {
       throw new HttpError(400, 'Pengajuan stok opname ini sudah diproses sebelumnya.');
     }
 
-    // 2. Kunci baris produk
+    // 2. Kunci baris produk & cegah stale stock overwrite jika stok berubah di tengah jalan
     const productId = Number(opname.product_id);
     const [prodRows] = await conn.execute(
       'SELECT id, name, current_stock FROM products WHERE id = ? FOR UPDATE',
@@ -162,8 +184,16 @@ const approveOpname = async (req, res) => {
       throw new HttpError(404, 'Produk terkait pengajuan stok opname tidak ditemukan.');
     }
 
+    const product = prodRows[0];
+    if (Number(product.current_stock) !== Number(opname.system_stock)) {
+      throw new HttpError(
+        409,
+        'Stok sistem telah berubah sejak opname diajukan. Silakan tolak pengajuan ini dan lakukan hitung ulang.'
+      );
+    }
+
     // Pastikan seluruh nilai numerik & string terdefinisi (tidak ada undefined)
-    const systemStock = Number(opname.system_stock ?? prodRows[0].current_stock ?? 0);
+    const systemStock = Number(opname.system_stock);
     const physicalStock = Number(opname.physical_stock ?? 0);
     const difference =
       opname.difference !== undefined && opname.difference !== null
@@ -415,10 +445,18 @@ const getOpnameById = async (req, res) => {
       return fail(res, 404, 'Data pengajuan stok opname tidak ditemukan.');
     }
 
+    const opname = rows[0];
+    if (
+      req.user?.role === 'admin' &&
+      Number(opname.checked_by) !== Number(getActorId(req))
+    ) {
+      return fail(res, 403, 'Anda tidak memiliki akses ke dokumen opname ini.');
+    }
+
     return res.status(200).json({
       success: true,
       message: 'Detail pengajuan stok opname berhasil diambil.',
-      data: formatOpnameRow(rows[0]),
+      data: formatOpnameRow(opname),
     });
   } catch (error) {
     return handleError(res, error, 'getOpnameById');
