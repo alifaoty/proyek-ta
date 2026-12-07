@@ -1,5 +1,5 @@
 const db = require('../config/database');
-const { processPosItemsAndStock } = require('../services/transactionService');
+const { preparePosItems, processPosItemsAndStock } = require('../services/transactionService');
 const { logAudit } = require('../utils/auditLogger');
 const { generateInvoiceCode } = require('../utils/codeGenerator');
 const { formatIdr } = require('../utils/formatters');
@@ -11,6 +11,8 @@ const PAYMENT_STATUSES = ['pending', 'settlement', 'expire', 'cancel'];
 
 /**
  * Validasi daftar item keranjang belanja POS.
+ * Catatan: unit_price dari klien diabaikan saat perhitungan harga (diambil dari DB),
+ * namun bila dikirim tetap divalidasi tipenya agar payload rusak ditolak lebih awal.
  */
 const validateItems = (items) => {
   if (!Array.isArray(items) || items.length === 0) {
@@ -23,7 +25,7 @@ const validateItems = (items) => {
     if (!isPositiveInt(item.quantity)) {
       return `Item ke-${idx + 1}: kuantitas harus bilangan bulat lebih dari 0.`;
     }
-    if (!isNonNegNumber(item.unit_price)) {
+    if (item.unit_price !== undefined && !isNonNegNumber(item.unit_price)) {
       return `Item ke-${idx + 1}: harga satuan tidak boleh negatif.`;
     }
   }
@@ -42,29 +44,37 @@ const createCashTransaction = async (req, res) => {
 
   const body = req.body || {};
   const items = body.items;
-  const discount = Number(body.discount || 0);
-  const paidAmount = Number(body.paid_amount);
+  const rawDiscount =
+    body.discount === undefined || body.discount === null || body.discount === ''
+      ? 0
+      : body.discount;
 
   const itemsError = validateItems(items);
   if (itemsError) return fail(res, 400, itemsError);
-  if (!isNonNegNumber(discount)) return fail(res, 400, 'Nominal diskon tidak boleh negatif.');
+  if (!isNonNegNumber(rawDiscount)) {
+    return fail(res, 400, 'Nominal diskon tidak boleh negatif.');
+  }
   if (!isNonNegNumber(body.paid_amount)) {
     return fail(res, 400, 'Nominal uang pembayaran tunai wajib diisi.');
   }
 
-  const subtotal = items.reduce(
-    (sum, item) => sum + Number(item.quantity) * Number(item.unit_price),
-    0
-  );
-  const grandTotal = subtotal - discount;
-
-  if (grandTotal < 0) {
-    return fail(res, 400, 'Diskon tidak boleh melebihi subtotal belanja.');
-  }
+  const discount = Number(rawDiscount);
+  const paidAmount = Number(body.paid_amount);
 
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
+
+    const { subtotal, preparedItems } = await preparePosItems(conn, items);
+
+    if (discount < 0) {
+      throw new HttpError(400, 'Nominal diskon tidak boleh negatif.');
+    }
+    if (discount > subtotal) {
+      throw new HttpError(400, 'Diskon tidak boleh melebihi subtotal belanja.');
+    }
+
+    const grandTotal = subtotal - discount;
 
     if (paidAmount < grandTotal) {
       throw new HttpError(400, 'Uang pembayaran tunai kurang dari total belanja.');
@@ -82,7 +92,7 @@ const createCashTransaction = async (req, res) => {
     const transactionId = headerResult.insertId;
 
     await processPosItemsAndStock(conn, {
-      items,
+      preparedItems,
       transactionId,
       invoiceCode,
       cashierId,
@@ -133,26 +143,33 @@ const createQrisTransaction = async (req, res) => {
 
   const body = req.body || {};
   const items = body.items;
-  const discount = Number(body.discount || 0);
+  const rawDiscount =
+    body.discount === undefined || body.discount === null || body.discount === ''
+      ? 0
+      : body.discount;
 
   const itemsError = validateItems(items);
   if (itemsError) return fail(res, 400, itemsError);
-  if (!isNonNegNumber(discount)) return fail(res, 400, 'Nominal diskon tidak boleh negatif.');
-
-  const subtotal = items.reduce(
-    (sum, item) => sum + Number(item.quantity) * Number(item.unit_price),
-    0
-  );
-  const grandTotal = subtotal - discount;
-
-  if (grandTotal < 0) {
-    return fail(res, 400, 'Diskon tidak boleh melebihi subtotal belanja.');
+  if (!isNonNegNumber(rawDiscount)) {
+    return fail(res, 400, 'Nominal diskon tidak boleh negatif.');
   }
+
+  const discount = Number(rawDiscount);
 
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
 
+    const { subtotal, preparedItems } = await preparePosItems(conn, items);
+
+    if (discount < 0) {
+      throw new HttpError(400, 'Nominal diskon tidak boleh negatif.');
+    }
+    if (discount > subtotal) {
+      throw new HttpError(400, 'Diskon tidak boleh melebihi subtotal belanja.');
+    }
+
+    const grandTotal = subtotal - discount;
     const invoiceCode = generateInvoiceCode();
 
     const [headerResult] = await conn.execute(
@@ -164,7 +181,7 @@ const createQrisTransaction = async (req, res) => {
     const transactionId = headerResult.insertId;
 
     await processPosItemsAndStock(conn, {
-      items,
+      preparedItems,
       transactionId,
       invoiceCode,
       cashierId,

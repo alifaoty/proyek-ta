@@ -1,5 +1,7 @@
 // Validasi bilangan bulat positif (> 0)
 const isPositiveInt = (v) =>
+  typeof v !== 'boolean' &&
+  !Array.isArray(v) &&
   v !== '' &&
   v !== null &&
   v !== undefined &&
@@ -18,9 +20,12 @@ const isNonNegInt = (v) =>
 
 // Validasi angka desimal/bulat non-negatif (>= 0)
 const isNonNegNumber = (v) =>
+  typeof v !== 'boolean' &&
+  !Array.isArray(v) &&
   v !== '' &&
   v !== null &&
   v !== undefined &&
+  String(v).trim() !== '' &&
   Number.isFinite(Number(v)) &&
   Number(v) >= 0;
 
