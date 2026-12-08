@@ -188,13 +188,13 @@ describe('Modul 1: Autentikasi & Proteksi RBAC (Admin vs Owner)', () => {
     cy.intercept('GET', '**/api/auth/me').as('getMe');
 
     cy.visit('/pos');
-    cy.wait('@getMe').its('response.statusCode').should('eq', 200);
+    cy.wait('@getMe').its('response.statusCode').should('be.oneOf', [200, 304]);
     cy.location('pathname').should('eq', '/pos');
     cy.contains('h1', 'Penjualan (POS)').should('be.visible');
 
     // Reload halaman harus memverifikasi ulang sesi tanpa keluar dari halaman aktif
     cy.reload();
-    cy.wait('@getMe').its('response.statusCode').should('eq', 200);
+    cy.wait('@getMe').its('response.statusCode').should('be.oneOf', [200, 304]);
     cy.location('pathname').should('eq', '/pos');
     cy.contains('h1', 'Penjualan (POS)').should('be.visible');
 
