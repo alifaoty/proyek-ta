@@ -218,7 +218,7 @@ describe('Modul 5: Stock Opname & Persetujuan (Pengajuan, Anti-IDOR, Approval/Re
 
         cy.visit('/inventory/stock-opname');
         cy.wait('@adminOpnamesReq').then(({ response }) => {
-          expect(response.statusCode).to.eq(200);
+          expect(response.statusCode).to.be.oneOf([200, 304]);
           const ids = response.body.data.map((row) => row.id);
           expect(ids).to.not.include(ownerOpnameB.id);
         });

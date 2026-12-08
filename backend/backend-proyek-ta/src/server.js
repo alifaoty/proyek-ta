@@ -16,6 +16,7 @@ const reportRoutes = require('./routes/reportRoutes');
 const dashboardRoutes = require('./routes/dashboardRoutes');
 
 const app = express();
+app.disable('etag');
 app.use(cors());
 app.use(express.json());
 
