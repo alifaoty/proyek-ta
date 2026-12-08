@@ -11,10 +11,12 @@ const isPositiveInt = (v) =>
 
 // Validasi bilangan bulat non-negatif (>= 0)
 const isNonNegInt = (v) =>
+  typeof v !== 'boolean' &&
+  !Array.isArray(v) &&
   v !== '' &&
   v !== null &&
   v !== undefined &&
-  typeof v !== 'boolean' &&
+  String(v).trim() !== '' &&
   Number.isInteger(Number(v)) &&
   Number(v) >= 0;
 
@@ -30,13 +32,15 @@ const isNonNegNumber = (v) =>
   Number(v) >= 0;
 
 // Validasi nominal uang positif (> 0)
-const isValidAmount = (val) =>
-  val !== '' &&
-  val !== null &&
-  val !== undefined &&
-  typeof val !== 'boolean' &&
-  Number.isFinite(Number(val)) &&
-  Number(val) > 0;
+const isValidAmount = (v) =>
+  typeof v !== 'boolean' &&
+  !Array.isArray(v) &&
+  v !== '' &&
+  v !== null &&
+  v !== undefined &&
+  String(v).trim() !== '' &&
+  Number.isFinite(Number(v)) &&
+  Number(v) > 0;
 
 // Validasi parameter ID URL hanya berisi digit angka
 const isValidId = (id) => /^\d+$/.test(String(id));

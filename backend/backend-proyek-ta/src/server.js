@@ -17,7 +17,13 @@ const dashboardRoutes = require('./routes/dashboardRoutes');
 
 const app = express();
 app.disable('etag');
-app.use(cors());
+
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || 'http://localhost:5173')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+app.use(cors({ origin: allowedOrigins }));
 app.use(express.json());
 
 // Endpoint untuk cek status DB lewat browser atau Postman
