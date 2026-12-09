@@ -14,6 +14,7 @@ const stockOpnameRoutes = require('./routes/stockOpnameRoutes');
 const expenseRoutes = require('./routes/expenseRoutes');
 const reportRoutes = require('./routes/reportRoutes');
 const dashboardRoutes = require('./routes/dashboardRoutes');
+const webhookRoutes = require('./routes/webhookRoutes');
 
 const app = express();
 app.disable('etag');
@@ -68,6 +69,9 @@ app.use('/api/reports', reportRoutes);
 
 // Registrasi rute modul dashboard eksekutif Owner (Khusus Owner)
 app.use('/api/dashboard', dashboardRoutes);
+
+// Registrasi rute publik webhook pembayaran Xendit
+app.use('/api/payment', webhookRoutes);
 
 const PORT = process.env.PORT || 5000;
 

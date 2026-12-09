@@ -1,5 +1,11 @@
 const db = require('../config/database');
-const { preparePosItems, processPosItemsAndStock } = require('../services/transactionService');
+const {
+  insertPendingPosItems,
+  preparePosItems,
+  processPosItemsAndStock,
+  settleDigitalTransaction,
+} = require('../services/transactionService');
+const { createXenditInvoice } = require('../services/xenditService');
 const { logAudit } = require('../utils/auditLogger');
 const { generateInvoiceCode } = require('../utils/codeGenerator');
 const { formatIdr } = require('../utils/formatters');
@@ -136,7 +142,7 @@ const createCashTransaction = async (req, res) => {
   }
 };
 
-// POST /api/transactions/charge-qris (Tagihan Pembayaran QRIS)
+// POST /api/transactions/charge-qris (Tagihan Pembayaran Non-Tunai via Xendit Invoices)
 const createQrisTransaction = async (req, res) => {
   const cashierId = getActorId(req);
   if (!cashierId) return fail(res, 401, 'Identitas kasir tidak terdeteksi.');
@@ -156,11 +162,17 @@ const createQrisTransaction = async (req, res) => {
 
   const discount = Number(rawDiscount);
 
+  let transactionId;
+  let invoiceCode;
+  let subtotal;
+  let grandTotal;
+
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
 
-    const { subtotal, preparedItems } = await preparePosItems(conn, items);
+    const prepared = await preparePosItems(conn, items);
+    subtotal = prepared.subtotal;
 
     if (discount < 0) {
       throw new HttpError(400, 'Nominal diskon tidak boleh negatif.');
@@ -169,8 +181,8 @@ const createQrisTransaction = async (req, res) => {
       throw new HttpError(400, 'Diskon tidak boleh melebihi subtotal belanja.');
     }
 
-    const grandTotal = subtotal - discount;
-    const invoiceCode = generateInvoiceCode();
+    grandTotal = subtotal - discount;
+    invoiceCode = generateInvoiceCode();
 
     const [headerResult] = await conn.execute(
       `INSERT INTO transactions
@@ -178,14 +190,12 @@ const createQrisTransaction = async (req, res) => {
        VALUES (?, ?, ?, ?, 'qris', 'pending', NULL, ?)`,
       [invoiceCode, subtotal, discount, grandTotal, cashierId]
     );
-    const transactionId = headerResult.insertId;
+    transactionId = headerResult.insertId;
 
-    await processPosItemsAndStock(conn, {
-      preparedItems,
+    // Simpan detail item beserta HPP & harga jual DB tanpa memotong stok sebelum lunas
+    await insertPendingPosItems(conn, {
+      preparedItems: prepared.preparedItems,
       transactionId,
-      invoiceCode,
-      cashierId,
-      mutationNotePrefix: 'Penjualan Kasir POS (QRIS)',
     });
 
     await logAudit(
@@ -193,14 +203,30 @@ const createQrisTransaction = async (req, res) => {
         userId: cashierId,
         action: 'POS_QRIS_TRANSACTION',
         endpoint: 'POST /api/transactions/charge-qris',
-        description: `Tagihan QRIS diterbitkan ${invoiceCode} sebesar Rp ${formatIdr(grandTotal)}`,
+        description: `Tagihan pembayaran non-tunai diterbitkan ${invoiceCode} sebesar Rp ${formatIdr(grandTotal)}`,
       },
       conn
     );
 
     await conn.commit();
+  } catch (error) {
+    await conn.rollback();
+    return handleError(res, error, 'createQrisTransaction');
+  } finally {
+    conn.release();
+  }
 
-    const qrString = `00020101021226600016ID.CO.SANDBOX.QRIS01189360091431234567890215${invoiceCode}520455335303360540${grandTotal}5802ID5915TOKO BAN VELG6007JAKARTA6304ABCD`;
+  try {
+    const { xenditInvoiceId, invoiceUrl } = await createXenditInvoice({
+      invoiceCode,
+      amount: grandTotal,
+      description: `Pembayaran Transaksi POS ${invoiceCode}`,
+    });
+
+    await db.execute(
+      'UPDATE transactions SET payment_reference_id = ? WHERE id = ?',
+      [xenditInvoiceId, transactionId]
+    );
 
     return res.status(201).json({
       success: true,
@@ -214,12 +240,143 @@ const createQrisTransaction = async (req, res) => {
         grand_total: grandTotal,
         payment_method: 'qris',
         payment_status: 'pending',
-        qr_string: qrString,
+        payment_reference_id: xenditInvoiceId,
+        invoice_url: invoiceUrl,
+      },
+    });
+  } catch (error) {
+    return handleError(res, error, 'createQrisTransaction');
+  }
+};
+
+// GET /api/transactions/:invoice_code/status (Cek Status Pembayaran Non-Tunai)
+const getTransactionStatus = async (req, res) => {
+  try {
+    const invoiceCode = typeof req.params.invoice_code === 'string'
+      ? req.params.invoice_code.trim()
+      : '';
+
+    if (!invoiceCode) {
+      return fail(res, 400, 'Kode invoice wajib diisi.');
+    }
+
+    const [rows] = await db.execute(
+      `SELECT
+         t.id,
+         t.invoice_code,
+         t.subtotal,
+         t.discount,
+         t.grand_total,
+         t.payment_method,
+         t.payment_status,
+         t.payment_reference_id,
+         t.paid_at,
+         u.name AS cashier_name,
+         t.created_at,
+         t.updated_at
+       FROM transactions t
+       JOIN users u ON t.cashier_id = u.id
+       WHERE t.invoice_code = ?
+       LIMIT 1`,
+      [invoiceCode]
+    );
+
+    if (rows.length === 0) {
+      return fail(res, 404, 'Transaksi tidak ditemukan.');
+    }
+
+    const row = rows[0];
+    return res.status(200).json({
+      success: true,
+      message: 'Status pembayaran transaksi berhasil diambil.',
+      data: {
+        id: row.id,
+        transaction_id: row.id,
+        invoice_code: row.invoice_code,
+        subtotal: Number(row.subtotal),
+        discount: Number(row.discount),
+        grand_total: Number(row.grand_total),
+        payment_method: row.payment_method,
+        payment_status: row.payment_status,
+        payment_reference_id: row.payment_reference_id,
+        paid_at: row.paid_at,
+        cashier_name: row.cashier_name,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+      },
+    });
+  } catch (error) {
+    return handleError(res, error, 'getTransactionStatus');
+  }
+};
+
+// POST /api/transactions/:invoice_code/simulate-pay (Simulasi Pelunasan Demo Non-Production)
+const simulatePayTransaction = async (req, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    return fail(res, 403, 'Simulasi pembayaran tidak diizinkan pada lingkungan production.');
+  }
+
+  const actorId = getActorId(req);
+  if (!actorId) return fail(res, 401, 'Identitas kasir tidak terdeteksi.');
+
+  const invoiceCode = typeof req.params.invoice_code === 'string'
+    ? req.params.invoice_code.trim()
+    : '';
+
+  if (!invoiceCode) {
+    return fail(res, 400, 'Kode invoice wajib diisi.');
+  }
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const settled = await settleDigitalTransaction(conn, {
+      invoiceCode,
+      actorId,
+      callbackPayload: {
+        simulated: true,
+        simulated_by: actorId,
+        simulated_at: new Date().toISOString(),
+      },
+      mutationNotePrefix: 'Penjualan Kasir POS (Simulasi Non-Tunai)',
+    });
+
+    if (!settled.alreadySettled) {
+      await logAudit(
+        {
+          userId: actorId,
+          action: 'POS_DIGITAL_SETTLEMENT',
+          endpoint: `POST /api/transactions/${invoiceCode}/simulate-pay`,
+          description: `Simulasi pelunasan transaksi non-tunai ${invoiceCode} sebesar Rp ${formatIdr(settled.grand_total)}`,
+        },
+        conn
+      );
+    }
+
+    await conn.commit();
+
+    return res.status(200).json({
+      success: true,
+      message: settled.alreadySettled
+        ? 'Transaksi ini sudah berstatus lunas (settlement).'
+        : 'Simulasi pelunasan transaksi berhasil diproses.',
+      data: {
+        id: settled.id,
+        transaction_id: settled.id,
+        invoice_code: settled.invoice_code,
+        subtotal: settled.subtotal,
+        discount: settled.discount,
+        grand_total: settled.grand_total,
+        payment_method: settled.payment_method,
+        payment_status: settled.payment_status,
+        payment_reference_id: settled.payment_reference_id,
+        paid_at: settled.paid_at,
       },
     });
   } catch (error) {
     await conn.rollback();
-    return handleError(res, error, 'createQrisTransaction');
+    return handleError(res, error, 'simulatePayTransaction');
   } finally {
     conn.release();
   }
@@ -374,5 +531,7 @@ module.exports = {
   createCashTransaction,
   createQrisTransaction,
   getTransactions,
+  getTransactionStatus,
+  simulatePayTransaction,
   getTransactionById,
 };
