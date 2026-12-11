@@ -14,10 +14,17 @@ const stockOpnameRoutes = require('./routes/stockOpnameRoutes');
 const expenseRoutes = require('./routes/expenseRoutes');
 const reportRoutes = require('./routes/reportRoutes');
 const dashboardRoutes = require('./routes/dashboardRoutes');
+const webhookRoutes = require('./routes/webhookRoutes');
 
 const app = express();
 app.disable('etag');
-app.use(cors());
+
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || 'http://localhost:5173')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+app.use(cors({ origin: allowedOrigins }));
 app.use(express.json());
 
 // Endpoint untuk cek status DB lewat browser atau Postman
@@ -62,6 +69,9 @@ app.use('/api/reports', reportRoutes);
 
 // Registrasi rute modul dashboard eksekutif Owner (Khusus Owner)
 app.use('/api/dashboard', dashboardRoutes);
+
+// Registrasi rute publik webhook pembayaran Xendit
+app.use('/api/payment', webhookRoutes);
 
 const PORT = process.env.PORT || 5000;
 

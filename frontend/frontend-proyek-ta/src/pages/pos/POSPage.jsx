@@ -7,7 +7,10 @@ import {
   X,
 } from 'lucide-react';
 import { getProducts } from '../../api/productApi';
-import { createQrisTransaction } from '../../api/transactionApi';
+import {
+  cancelDigitalTransaction,
+  createQrisTransaction,
+} from '../../api/transactionApi';
 import SegmentedTabs from '../../components/common/SegmentedTabs';
 import ToastNotification from '../../components/common/ToastNotification';
 import { POS_TABS as TABS } from '../../constants/productConstants';
@@ -115,18 +118,64 @@ export default function POSPage() {
     setCashModalOpen(true);
   };
 
-  // Handler terpusat segera setelah transaksi berhasil disimpan ke backend
+  // Handler terpusat setelah transaksi dibuat (Tunai langsung kosongkan keranjang; Non-Tunai pending tahan keranjang)
   const handleTransactionComplete = (receipt) => {
     setCashModalOpen(false);
     setReceiptData(receipt);
     setShowReceiptModal(true);
 
-    // Reset state keranjang kasir untuk pelanggan berikutnya
-    clearCart();
-    loadCatalog();
+    if (receipt?.payment_status === 'settlement') {
+      clearCart();
+      loadCatalog();
+    }
   };
 
-  // Pembayaran QRIS langsung
+  // Handler saat pembayaran digital berubah dari pending menjadi settlement (kosongkan keranjang & segarkan stok)
+  const handlePaymentSettled = useCallback(
+    (settledData = {}) => {
+      setReceiptData((prev) =>
+        prev
+          ? {
+              ...prev,
+              payment_status: 'settlement',
+              payment_method:
+                settledData.payment_method || prev.payment_method,
+              paid_at: settledData.paid_at || new Date().toISOString(),
+            }
+          : prev
+      );
+      clearCart();
+      loadCatalog();
+    },
+    [clearCart, loadCatalog]
+  );
+
+  // Handler saat kasir membatalkan tagihan non-tunai yang masih pending (keranjang & diskon tetap utuh, kecuali ternyata sudah lunas)
+  const handleCancelPendingTransaction = useCallback(async (invoiceCode) => {
+    if (!invoiceCode) {
+      setShowReceiptModal(false);
+      setReceiptData(null);
+      return null;
+    }
+
+    const res = await cancelDigitalTransaction(invoiceCode);
+    const resBody = res.data || {};
+    const txData = resBody.data || {};
+
+    // Jika ternyata pelanggan sudah membayar di Xendit tepat sebelum batal, jangan tutup modal sebagai batal
+    if (
+      resBody.already_paid === true ||
+      txData.payment_status === 'settlement'
+    ) {
+      return resBody;
+    }
+
+    setShowReceiptModal(false);
+    setReceiptData(null);
+    return resBody;
+  }, []);
+
+  // Pembayaran QRIS / Non-Tunai via Xendit Invoices
   const handleChargeQris = async () => {
     if (cartItems.length === 0 || hasOverStock) return;
     setQrisLoading(true);
@@ -147,15 +196,17 @@ export default function POSPage() {
         const resultData = response.data.data;
 
         handleTransactionComplete({
+          id: resultData.id,
           invoice_code: resultData.invoice_code,
           created_at: new Date().toISOString(),
           cashier_name: user?.name || 'Kasir',
-          payment_method: 'qris',
+          payment_method: resultData.payment_method || 'qris',
           payment_status: resultData.payment_status || 'pending',
-          qr_string: resultData.qr_string,
-          subtotal,
-          discount: discountNum,
-          grand_total: grandTotal,
+          payment_reference_id: resultData.payment_reference_id || null,
+          invoice_url: resultData.invoice_url || null,
+          subtotal: resultData.subtotal ?? subtotal,
+          discount: resultData.discount ?? discountNum,
+          grand_total: resultData.grand_total ?? grandTotal,
           items: cartItems.map((it) => ({
             product_code: it.code,
             product_name: it.name,
@@ -331,10 +382,13 @@ export default function POSPage() {
         />
       )}
 
-      {/* Modal Cetak Struk Nota */}
+      {/* Modal Tagihan Xendit / Cetak Struk Nota */}
       {showReceiptModal && receiptData && (
         <ReceiptModal
+          key={receiptData.invoice_code}
           receipt={receiptData}
+          onSettled={handlePaymentSettled}
+          onCancelPending={handleCancelPendingTransaction}
           onNewTransaction={handleStartNewTransaction}
         />
       )}

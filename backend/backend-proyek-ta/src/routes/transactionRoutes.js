@@ -11,6 +11,8 @@ router.use(authMiddleware, roleMiddleware(['admin', 'owner']));
 router.post('/', transactionController.createCashTransaction);
 router.post('/charge-qris', transactionController.createQrisTransaction);
 router.get('/', transactionController.getTransactions);
+router.get('/:invoice_code/status', transactionController.getTransactionStatus);
+router.post('/:invoice_code/cancel', transactionController.cancelTransaction);
 router.get('/:id', transactionController.getTransactionById);
 
 module.exports = router;

@@ -1,5 +1,16 @@
 const db = require('../config/database');
-const { preparePosItems, processPosItemsAndStock } = require('../services/transactionService');
+const {
+  insertPendingPosItems,
+  preparePosItems,
+  processPosItemsAndStock,
+  settleDigitalTransaction,
+} = require('../services/transactionService');
+const {
+  createXenditInvoice,
+  expireXenditInvoice,
+  getXenditInvoiceStatus,
+  isLocalFallbackInvoiceId,
+} = require('../services/xenditService');
 const { logAudit } = require('../utils/auditLogger');
 const { generateInvoiceCode } = require('../utils/codeGenerator');
 const { formatIdr } = require('../utils/formatters');
@@ -8,6 +19,22 @@ const { isNonNegNumber, isPositiveInt } = require('../utils/validators');
 
 const PAYMENT_METHODS = ['cash', 'qris', 'va'];
 const PAYMENT_STATUSES = ['pending', 'settlement', 'expire', 'cancel'];
+const VA_CHANNELS = ['BCA', 'BNI', 'BRI', 'MANDIRI'];
+
+const resolveXenditPaymentMethod = (paymentMethod, paymentChannel) => {
+  const method = String(paymentMethod || '').trim().toUpperCase();
+  const channel = String(paymentChannel || '').trim().toUpperCase();
+
+  if (
+    method === 'BANK_TRANSFER' ||
+    method === 'VIRTUAL_ACCOUNT' ||
+    method === 'VA' ||
+    VA_CHANNELS.includes(channel)
+  ) {
+    return 'va';
+  }
+  return 'qris';
+};
 
 /**
  * Validasi daftar item keranjang belanja POS.
@@ -136,7 +163,7 @@ const createCashTransaction = async (req, res) => {
   }
 };
 
-// POST /api/transactions/charge-qris (Tagihan Pembayaran QRIS)
+// POST /api/transactions/charge-qris (Tagihan Pembayaran Non-Tunai via Xendit Invoices)
 const createQrisTransaction = async (req, res) => {
   const cashierId = getActorId(req);
   if (!cashierId) return fail(res, 401, 'Identitas kasir tidak terdeteksi.');
@@ -156,11 +183,17 @@ const createQrisTransaction = async (req, res) => {
 
   const discount = Number(rawDiscount);
 
+  let transactionId;
+  let invoiceCode;
+  let subtotal;
+  let grandTotal;
+
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
 
-    const { subtotal, preparedItems } = await preparePosItems(conn, items);
+    const prepared = await preparePosItems(conn, items);
+    subtotal = prepared.subtotal;
 
     if (discount < 0) {
       throw new HttpError(400, 'Nominal diskon tidak boleh negatif.');
@@ -169,8 +202,8 @@ const createQrisTransaction = async (req, res) => {
       throw new HttpError(400, 'Diskon tidak boleh melebihi subtotal belanja.');
     }
 
-    const grandTotal = subtotal - discount;
-    const invoiceCode = generateInvoiceCode();
+    grandTotal = subtotal - discount;
+    invoiceCode = generateInvoiceCode();
 
     const [headerResult] = await conn.execute(
       `INSERT INTO transactions
@@ -178,14 +211,12 @@ const createQrisTransaction = async (req, res) => {
        VALUES (?, ?, ?, ?, 'qris', 'pending', NULL, ?)`,
       [invoiceCode, subtotal, discount, grandTotal, cashierId]
     );
-    const transactionId = headerResult.insertId;
+    transactionId = headerResult.insertId;
 
-    await processPosItemsAndStock(conn, {
-      preparedItems,
+    // Simpan detail item beserta HPP & harga jual DB tanpa memotong stok sebelum lunas
+    await insertPendingPosItems(conn, {
+      preparedItems: prepared.preparedItems,
       transactionId,
-      invoiceCode,
-      cashierId,
-      mutationNotePrefix: 'Penjualan Kasir POS (QRIS)',
     });
 
     await logAudit(
@@ -193,14 +224,30 @@ const createQrisTransaction = async (req, res) => {
         userId: cashierId,
         action: 'POS_QRIS_TRANSACTION',
         endpoint: 'POST /api/transactions/charge-qris',
-        description: `Tagihan QRIS diterbitkan ${invoiceCode} sebesar Rp ${formatIdr(grandTotal)}`,
+        description: `Tagihan pembayaran non-tunai diterbitkan ${invoiceCode} sebesar Rp ${formatIdr(grandTotal)}`,
       },
       conn
     );
 
     await conn.commit();
+  } catch (error) {
+    await conn.rollback();
+    return handleError(res, error, 'createQrisTransaction');
+  } finally {
+    conn.release();
+  }
 
-    const qrString = `00020101021226600016ID.CO.SANDBOX.QRIS01189360091431234567890215${invoiceCode}520455335303360540${grandTotal}5802ID5915TOKO BAN VELG6007JAKARTA6304ABCD`;
+  try {
+    const { xenditInvoiceId, invoiceUrl } = await createXenditInvoice({
+      invoiceCode,
+      amount: grandTotal,
+      description: `Pembayaran Transaksi POS ${invoiceCode}`,
+    });
+
+    await db.execute(
+      'UPDATE transactions SET payment_reference_id = ? WHERE id = ?',
+      [xenditInvoiceId, transactionId]
+    );
 
     return res.status(201).json({
       success: true,
@@ -214,14 +261,425 @@ const createQrisTransaction = async (req, res) => {
         grand_total: grandTotal,
         payment_method: 'qris',
         payment_status: 'pending',
-        qr_string: qrString,
+        payment_reference_id: xenditInvoiceId,
+        invoice_url: invoiceUrl,
       },
     });
   } catch (error) {
-    await conn.rollback();
     return handleError(res, error, 'createQrisTransaction');
-  } finally {
-    conn.release();
+  }
+};
+
+// GET /api/transactions/:invoice_code/status (Cek Status & Sinkronisasi Otomatis ke Server Xendit)
+const getTransactionStatus = async (req, res) => {
+  try {
+    const invoiceCode =
+      typeof req.params.invoice_code === 'string'
+        ? req.params.invoice_code.trim()
+        : '';
+
+    if (!invoiceCode) {
+      return fail(res, 400, 'Kode invoice wajib diisi.');
+    }
+
+    const [rows] = await db.execute(
+      `SELECT
+         t.id,
+         t.invoice_code,
+         t.subtotal,
+         t.discount,
+         t.grand_total,
+         t.payment_method,
+         t.payment_status,
+         t.payment_reference_id,
+         t.paid_at,
+         u.name AS cashier_name,
+         t.created_at,
+         t.updated_at
+       FROM transactions t
+       JOIN users u ON t.cashier_id = u.id
+       WHERE t.invoice_code = ?
+       LIMIT 1`,
+      [invoiceCode]
+    );
+
+    if (rows.length === 0) {
+      return fail(res, 404, 'Transaksi tidak ditemukan.');
+    }
+
+    const row = rows[0];
+    const xenditInvoiceId = row.payment_reference_id;
+
+    // Jika lokal masih 'pending' dan memakai invoice Xendit asli, cek langsung ke Xendit
+    if (
+      row.payment_status === 'pending' &&
+      !isLocalFallbackInvoiceId(xenditInvoiceId)
+    ) {
+      const xenditInfo = await getXenditInvoiceStatus(xenditInvoiceId);
+
+      if (xenditInfo.status === 'PAID' || xenditInfo.status === 'SETTLED') {
+        const conn = await db.getConnection();
+        try {
+          await conn.beginTransaction();
+
+          const settled = await settleDigitalTransaction(conn, {
+            invoiceCode,
+            paymentReferenceId: xenditInvoiceId,
+            paymentMethod: resolveXenditPaymentMethod(
+              xenditInfo.paymentMethod,
+              xenditInfo.paymentChannel
+            ),
+            callbackPayload: xenditInfo.raw,
+            actorId: getActorId(req),
+            mutationNotePrefix: 'Penjualan Kasir POS (Xendit)',
+          });
+
+          if (!settled.alreadySettled) {
+            await logAudit(
+              {
+                userId: getActorId(req) || settled.cashier_id,
+                action: 'POS_DIGITAL_SETTLEMENT',
+                endpoint: `GET /api/transactions/${invoiceCode}/status`,
+                description: `Pelunasan otomatis Xendit ${invoiceCode} (${settled.payment_method.toUpperCase()}) sebesar Rp ${formatIdr(settled.grand_total)}`,
+              },
+              conn
+            );
+          }
+
+          await conn.commit();
+
+          return res.status(200).json({
+            success: true,
+            message: 'Pembayaran telah dikonfirmasi lunas oleh Xendit.',
+            data: {
+              id: settled.id,
+              transaction_id: settled.id,
+              invoice_code: settled.invoice_code,
+              subtotal: settled.subtotal,
+              discount: settled.discount,
+              grand_total: settled.grand_total,
+              payment_method: settled.payment_method,
+              payment_status: settled.payment_status,
+              payment_reference_id: settled.payment_reference_id,
+              paid_at: settled.paid_at,
+              cashier_name: row.cashier_name,
+              created_at: row.created_at,
+              updated_at: new Date(),
+            },
+          });
+        } catch (settleErr) {
+          await conn.rollback();
+          throw settleErr;
+        } finally {
+          conn.release();
+        }
+      }
+
+      if (xenditInfo.status === 'EXPIRED') {
+        await db.execute(
+          `UPDATE transactions
+           SET payment_status = 'expire',
+               payment_callback_payload = COALESCE(?, payment_callback_payload)
+           WHERE id = ? AND payment_status = 'pending'`,
+          [
+            xenditInfo.raw ? JSON.stringify(xenditInfo.raw) : null,
+            row.id,
+          ]
+        );
+        row.payment_status = 'expire';
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Status pembayaran transaksi berhasil diambil.',
+      data: {
+        id: row.id,
+        transaction_id: row.id,
+        invoice_code: row.invoice_code,
+        subtotal: Number(row.subtotal),
+        discount: Number(row.discount),
+        grand_total: Number(row.grand_total),
+        payment_method: row.payment_method,
+        payment_status: row.payment_status,
+        payment_reference_id: row.payment_reference_id,
+        paid_at: row.paid_at,
+        cashier_name: row.cashier_name,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+      },
+    });
+  } catch (error) {
+    return handleError(res, error, 'getTransactionStatus');
+  }
+};
+
+// POST /api/transactions/:invoice_code/cancel (Batalkan Tagihan Non-Tunai yang Masih Pending)
+const cancelTransaction = async (req, res) => {
+  const actorId = getActorId(req);
+  if (!actorId) return fail(res, 401, 'Identitas kasir tidak terdeteksi.');
+
+  const invoiceCode =
+    typeof req.params.invoice_code === 'string'
+      ? req.params.invoice_code.trim()
+      : '';
+
+  if (!invoiceCode) {
+    return fail(res, 400, 'Kode invoice wajib diisi.');
+  }
+
+  const ALREADY_PAID_MSG =
+    'Pembayaran ternyata sudah lunas di Xendit. Transaksi otomatis diselesaikan.';
+
+  const settleAndRespondAlreadyPaid = async (xenditInvoiceId, xenditInfo, metaRow) => {
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+
+      const settled = await settleDigitalTransaction(conn, {
+        invoiceCode,
+        paymentReferenceId: xenditInvoiceId,
+        paymentMethod: xenditInfo
+          ? resolveXenditPaymentMethod(
+              xenditInfo.paymentMethod,
+              xenditInfo.paymentChannel
+            )
+          : null,
+        callbackPayload: xenditInfo?.raw || null,
+        actorId,
+        mutationNotePrefix: 'Penjualan Kasir POS (Xendit)',
+      });
+
+      if (!settled.alreadySettled) {
+        await logAudit(
+          {
+            userId: actorId || settled.cashier_id,
+            action: 'POS_DIGITAL_SETTLEMENT',
+            endpoint: `POST /api/transactions/${invoiceCode}/cancel`,
+            description: `Pelunasan otomatis saat upaya batal ${invoiceCode} (${settled.payment_method.toUpperCase()}) sebesar Rp ${formatIdr(settled.grand_total)}`,
+          },
+          conn
+        );
+      }
+
+      await conn.commit();
+
+      return res.status(200).json({
+        success: true,
+        already_paid: true,
+        message: ALREADY_PAID_MSG,
+        data: {
+          id: settled.id,
+          transaction_id: settled.id,
+          invoice_code: settled.invoice_code,
+          subtotal: settled.subtotal,
+          discount: settled.discount,
+          grand_total: settled.grand_total,
+          payment_method: settled.payment_method,
+          payment_status: 'settlement',
+          payment_reference_id: settled.payment_reference_id,
+          paid_at: settled.paid_at,
+          cashier_name: metaRow?.cashier_name,
+          created_at: metaRow?.created_at,
+        },
+      });
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  };
+
+  try {
+    const [initialRows] = await db.execute(
+      `SELECT
+         t.id,
+         t.invoice_code,
+         t.subtotal,
+         t.discount,
+         t.grand_total,
+         t.payment_method,
+         t.payment_status,
+         t.payment_reference_id,
+         t.paid_at,
+         u.name AS cashier_name,
+         t.created_at
+       FROM transactions t
+       JOIN users u ON t.cashier_id = u.id
+       WHERE t.invoice_code = ?
+       LIMIT 1`,
+      [invoiceCode]
+    );
+
+    if (initialRows.length === 0) {
+      return fail(res, 404, 'Transaksi tidak ditemukan.');
+    }
+
+    const initialTrx = initialRows[0];
+
+    // Jika webhook/polling baru saja melunasi transaksi ini sebelum klik batal sampai ke server
+    if (initialTrx.payment_status === 'settlement') {
+      return res.status(200).json({
+        success: true,
+        already_paid: true,
+        message: ALREADY_PAID_MSG,
+        data: {
+          id: initialTrx.id,
+          transaction_id: initialTrx.id,
+          invoice_code: initialTrx.invoice_code,
+          subtotal: Number(initialTrx.subtotal),
+          discount: Number(initialTrx.discount),
+          grand_total: Number(initialTrx.grand_total),
+          payment_method: initialTrx.payment_method,
+          payment_status: 'settlement',
+          payment_reference_id: initialTrx.payment_reference_id,
+          paid_at: initialTrx.paid_at,
+          cashier_name: initialTrx.cashier_name,
+          created_at: initialTrx.created_at,
+        },
+      });
+    }
+
+    if (initialTrx.payment_status !== 'pending') {
+      return fail(
+        res,
+        400,
+        `Transaksi sudah berstatus '${initialTrx.payment_status}' dan tidak dapat dibatalkan.`
+      );
+    }
+
+    const xenditInvoiceId = initialTrx.payment_reference_id;
+
+    // 1. Cek status terkini ke Xendit sebelum men-expire apabila bukan ID fallback lokal
+    if (!isLocalFallbackInvoiceId(xenditInvoiceId)) {
+      const xenditInfo = await getXenditInvoiceStatus(xenditInvoiceId);
+
+      if (xenditInfo.status === 'PAID' || xenditInfo.status === 'SETTLED') {
+        return await settleAndRespondAlreadyPaid(
+          xenditInvoiceId,
+          xenditInfo,
+          initialTrx
+        );
+      }
+
+      // 2. Hanya panggil expireXenditInvoice apabila status di Xendit memang masih PENDING
+      if (xenditInfo.status === 'PENDING') {
+        try {
+          await expireXenditInvoice(xenditInvoiceId);
+        } catch (xenditErr) {
+          // Antisipasi celah mikro jika pelanggan membayar tepat di antara getStatus dan expire!
+          const recheckInfo = await getXenditInvoiceStatus(xenditInvoiceId);
+          if (
+            recheckInfo.status === 'PAID' ||
+            recheckInfo.status === 'SETTLED'
+          ) {
+            return await settleAndRespondAlreadyPaid(
+              xenditInvoiceId,
+              recheckInfo,
+              initialTrx
+            );
+          }
+          console.warn(
+            `[cancelTransaction] Peringatan pembatalan Xendit untuk ${invoiceCode}: ${xenditErr.message}`
+          );
+        }
+      }
+    }
+
+    // 3. Update status lokal menjadi 'cancel' dengan guard WHERE invoice_code = ? AND payment_status = 'pending'
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+
+      const [updateResult] = await conn.execute(
+        "UPDATE transactions SET payment_status = 'cancel' WHERE invoice_code = ? AND payment_status = 'pending'",
+        [invoiceCode]
+      );
+
+      // Bila tidak ada baris yang ter-update, periksa apakah baru saja di-settle oleh webhook paralel
+      if (updateResult.affectedRows === 0) {
+        const [latestRows] = await conn.execute(
+          `SELECT id, invoice_code, subtotal, discount, grand_total, payment_method,
+                  payment_status, payment_reference_id, paid_at
+           FROM transactions
+           WHERE invoice_code = ?
+           LIMIT 1`,
+          [invoiceCode]
+        );
+
+        await conn.commit();
+
+        if (latestRows.length === 0) {
+          return fail(res, 404, 'Transaksi tidak ditemukan.');
+        }
+
+        const latest = latestRows[0];
+        if (latest.payment_status === 'settlement') {
+          return res.status(200).json({
+            success: true,
+            already_paid: true,
+            message: ALREADY_PAID_MSG,
+            data: {
+              id: latest.id,
+              transaction_id: latest.id,
+              invoice_code: latest.invoice_code,
+              subtotal: Number(latest.subtotal),
+              discount: Number(latest.discount),
+              grand_total: Number(latest.grand_total),
+              payment_method: latest.payment_method,
+              payment_status: 'settlement',
+              payment_reference_id: latest.payment_reference_id,
+              paid_at: latest.paid_at,
+              cashier_name: initialTrx.cashier_name,
+              created_at: initialTrx.created_at,
+            },
+          });
+        }
+
+        return fail(
+          res,
+          400,
+          `Transaksi sudah berstatus '${latest.payment_status}' dan tidak dapat dibatalkan.`
+        );
+      }
+
+      await logAudit(
+        {
+          userId: actorId,
+          action: 'POS_CANCEL_TRANSACTION',
+          endpoint: `POST /api/transactions/${invoiceCode}/cancel`,
+          description: `Membatalkan tagihan non-tunai ${invoiceCode} sebesar Rp ${formatIdr(initialTrx.grand_total)}`,
+        },
+        conn
+      );
+
+      await conn.commit();
+
+      return res.status(200).json({
+        success: true,
+        already_paid: false,
+        message: 'Tagihan transaksi non-tunai berhasil dibatalkan.',
+        data: {
+          id: initialTrx.id,
+          transaction_id: initialTrx.id,
+          invoice_code: initialTrx.invoice_code,
+          subtotal: Number(initialTrx.subtotal),
+          discount: Number(initialTrx.discount),
+          grand_total: Number(initialTrx.grand_total),
+          payment_method: initialTrx.payment_method,
+          payment_status: 'cancel',
+          payment_reference_id: initialTrx.payment_reference_id,
+        },
+      });
+    } catch (txErr) {
+      await conn.rollback();
+      throw txErr;
+    } finally {
+      conn.release();
+    }
+  } catch (error) {
+    return handleError(res, error, 'cancelTransaction');
   }
 };
 
@@ -374,5 +832,7 @@ module.exports = {
   createCashTransaction,
   createQrisTransaction,
   getTransactions,
+  getTransactionStatus,
+  cancelTransaction,
   getTransactionById,
 };

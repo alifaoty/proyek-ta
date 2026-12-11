@@ -1,10 +1,7 @@
 import {
   AlertTriangle,
-  Banknote,
-  Loader2,
   Minus,
   Plus,
-  QrCode,
   ShoppingBag,
   Trash2,
   UserCheck,
@@ -237,7 +234,6 @@ export default function POSCartPanel({
             onClick={onOpenCashModal}
             className="h-11 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 active:bg-blue-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shadow-xs transition inline-flex items-center justify-center gap-2 cursor-pointer"
           >
-            <Banknote className="w-4 h-4 shrink-0" />
             <span>Bayar Tunai</span>
           </button>
 
@@ -247,12 +243,7 @@ export default function POSCartPanel({
             onClick={onChargeQris}
             className="h-11 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 active:bg-slate-950 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shadow-xs transition inline-flex items-center justify-center gap-2 cursor-pointer"
           >
-            {qrisLoading ? (
-              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-            ) : (
-              <QrCode className="w-4 h-4 shrink-0" />
-            )}
-            <span>Bayar QRIS</span>
+            <span>Bayar Nontunai</span>
           </button>
         </div>
       </div>

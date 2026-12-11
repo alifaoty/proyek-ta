@@ -19,7 +19,7 @@ const getOwnerDashboardSummary = async () => {
     db.execute(
       `SELECT COALESCE(SUM(t.grand_total), 0) AS today_revenue
        FROM transactions t
-       WHERE t.payment_status IN ('paid', 'settlement')
+       WHERE t.payment_status = 'settlement'
          AND DATE(t.created_at) = CURDATE()`
     ),
 
@@ -27,7 +27,7 @@ const getOwnerDashboardSummary = async () => {
     db.execute(
       `SELECT COALESCE(SUM(t.grand_total), 0) AS monthly_revenue
        FROM transactions t
-       WHERE t.payment_status IN ('paid', 'settlement')
+       WHERE t.payment_status = 'settlement'
          AND YEAR(t.created_at) = YEAR(CURDATE())
          AND MONTH(t.created_at) = MONTH(CURDATE())`
     ),
@@ -40,7 +40,7 @@ const getOwnerDashboardSummary = async () => {
          COALESCE(SUM(ti.quantity), 0) AS monthly_units_sold
        FROM transaction_items ti
        JOIN transactions t ON ti.transaction_id = t.id
-       WHERE t.payment_status IN ('paid', 'settlement')
+       WHERE t.payment_status = 'settlement'
          AND YEAR(t.created_at) = YEAR(CURDATE())
          AND MONTH(t.created_at) = MONTH(CURDATE())`
     ),

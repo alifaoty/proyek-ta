@@ -283,9 +283,40 @@ describe('Modul 4: Transaksi Kasir POS (Tunai, QRIS, Diskon, Stok & Anti-Price T
     });
   });
 
-  it('POS-04: Checkout Pembayaran QRIS menerbitkan tagihan berstatus pending, menampilkan ReceiptModal, dan mengurangi stok', () => {
+  it('POS-04: Checkout Pembayaran Non-Tunai (Xendit) menahan keranjang & stok saat pending, lalu otomatis menampilkan Struk Lunas, mengosongkan keranjang, dan mengurangi stok saat settlement', () => {
+    let shouldSettle = false;
+    let createdInvoice = null;
+
     cy.intercept('GET', '**/api/products*').as('loadPosCatalog');
     cy.intercept('POST', '**/api/transactions/charge-qris').as('qrisCheckout');
+    cy.intercept('GET', '**/api/transactions/*/status', (req) => {
+      const invoiceCode = createdInvoice?.invoice_code || 'INV-TEST';
+      const currentStatus = shouldSettle ? 'settlement' : 'pending';
+      req.alias = shouldSettle ? 'settledPollStatus' : 'pendingPollStatus';
+
+      req.reply({
+        statusCode: 200,
+        body: {
+          success: true,
+          message: shouldSettle
+            ? 'Pembayaran telah dikonfirmasi lunas oleh Xendit.'
+            : 'Status pembayaran transaksi berhasil diambil.',
+          data: {
+            id: createdInvoice?.id || 1,
+            transaction_id: createdInvoice?.id || 1,
+            invoice_code: invoiceCode,
+            subtotal: 500000,
+            discount: 0,
+            grand_total: 500000,
+            payment_method: 'qris',
+            payment_status: currentStatus,
+            payment_reference_id:
+              createdInvoice?.payment_reference_id || `SIM-INV-${invoiceCode}`,
+            paid_at: shouldSettle ? new Date().toISOString() : null,
+          },
+        },
+      });
+    });
 
     cy.visit('/pos');
     cy.wait('@loadPosCatalog');
@@ -295,9 +326,10 @@ describe('Modul 4: Transaksi Kasir POS (Tunai, QRIS, Diskon, Stok & Anti-Price T
       .should('contain.text', 'Stok: 18')
       .click();
 
-    cy.intercept('GET', '**/api/products*').as('reloadAfterQris');
+    cy.contains('1 jenis (1 unit)').should('be.visible');
 
-    cy.contains('button', 'Bayar QRIS').click();
+    // Klik Bayar Nontunai -> menerbitkan tagihan Xendit berstatus pending di backend asli
+    cy.contains('button', 'Bayar Nontunai').click();
 
     cy.wait('@qrisCheckout').then(({ response }) => {
       expect(response.statusCode).to.eq(201);
@@ -306,21 +338,86 @@ describe('Modul 4: Transaksi Kasir POS (Tunai, QRIS, Diskon, Stok & Anti-Price T
       expect(response.body.data.payment_method).to.eq('qris');
       expect(response.body.data.payment_status).to.eq('pending');
       expect(response.body.data.grand_total).to.eq(500000);
-      expect(response.body.data.qr_string).to.be.a('string').and.not.be.empty;
+      expect(response.body.data.payment_reference_id).to.be.a('string').and.not
+        .be.empty;
+      createdInvoice = response.body.data;
     });
 
-    cy.wait('@reloadAfterQris');
+    // 1. Verifikasi state PENDING: Kartu tagihan Xendit tampil (tanpa struk thermal), keranjang masih utuh, dan stok belum berkurang (tetap 18)
+    cy.contains('h2', 'Pembayaran Non-Tunai (Xendit)').should('be.visible');
+    cy.contains('QRIS & Virtual Account (BCA, BNI, BRI, Mandiri)').should(
+      'be.visible'
+    );
+    cy.contains('Menunggu konfirmasi pembayaran dari Xendit...').should(
+      'be.visible'
+    );
+    cy.contains('button', 'Buka Halaman Pembayaran Xendit').should('exist');
+    cy.contains('button', 'Batalkan Tagihan (×)').should('be.visible');
+    cy.get('#pos-receipt-printable').should('not.exist');
 
-    // Verifikasi ReceiptModal khusus QRIS
-    cy.contains('Tagihan QRIS Diterbitkan').should('be.visible');
-    cy.contains('Menunggu').should('be.visible');
-    cy.get('#pos-receipt-printable').within(() => {
-      cy.contains('Scan QRIS Sandbox Berikut').should('be.visible');
-      cy.contains('TOTAL').parent().should('contain.text', 'Rp 500.000');
+    // Keranjang di belakang modal wajib masih utuh (1 unit) dan stok katalog belum terpotong (Stok: 18)
+    cy.contains('1 jenis (1 unit)').should('exist');
+    cy.contains('Keranjang Kasir Kosong').should('not.exist');
+    cy.contains('button', posProduct.code).should('contain.text', 'Stok: 18');
+
+    // Pastikan stok aktual di database backend juga benar-benar masih 18 saat status pending,
+    // lalu sinkronkan pengurangan 1 unit di DB sebelum memicu respons polling 'settlement'
+    cy.apiLogin(ADMIN.email, ADMIN.password).then((adminToken) => {
+      cy.request({
+        method: 'GET',
+        url: `${API_BASE_URL}/products/${posProduct.id}`,
+        headers: { Authorization: `Bearer ${adminToken}` },
+      }).then((prodRes) => {
+        expect(prodRes.status).to.eq(200);
+        expect(prodRes.body.data.current_stock).to.eq(18);
+      });
+
+      // Bersihkan invoice pending Xendit sandbox & potong 1 unit stok riil agar sinkron dengan pelunasan simulasi polling
+      cy.request({
+        method: 'POST',
+        url: `${API_BASE_URL}/transactions/${createdInvoice.invoice_code}/cancel`,
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+
+      cy.request({
+        method: 'POST',
+        url: `${API_BASE_URL}/inventory/outbound`,
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: {
+          product_id: posProduct.id,
+          quantity: 1,
+          reason: 'pemakaian_internal',
+          notes: `Sinkronisasi stok pelunasan uji Cypress ${createdInvoice.invoice_code}`,
+        },
+      }).then((outRes) => {
+        expect(outRes.status).to.eq(201);
+        expect(outRes.body.data.stock_after).to.eq(17);
+
+        cy.intercept('GET', '**/api/products*').as('reloadAfterSettlement');
+        shouldSettle = true;
+      });
     });
 
-    // Tutup modal struk dan pastikan stok berkurang dari 18 menjadi 17
+    // 2. Tunggu siklus polling 3 detik menerima status 'settlement' dan memuat ulang katalog
+    cy.wait('@settledPollStatus', { timeout: 10000 });
+    cy.wait('@reloadAfterSettlement', { timeout: 10000 });
+
+    // 3. Verifikasi modal otomatis berubah menjadi Struk Nota Lunas
+    cy.contains('Pembayaran Lunas').should('be.visible');
+    cy.get('#pos-receipt-printable')
+      .should('be.visible')
+      .within(() => {
+        cy.contains(createdInvoice.invoice_code).should('be.visible');
+        cy.contains(posProduct.name).should('be.visible');
+        cy.contains('Status Bayar').parent().should('contain.text', 'Lunas');
+        cy.contains('TOTAL').parent().should('contain.text', 'Rp 500.000');
+      });
+    cy.contains('button', 'Cetak Struk').should('be.visible');
+
+    // 4. Tutup modal struk -> keranjang sudah dikosongkan dan stok katalog berkurang menjadi 17 (siap untuk POS-05)
     cy.contains('button', 'Transaksi Baru').click();
+    cy.get('#pos-receipt-printable').should('not.exist');
+    cy.contains('Keranjang Kasir Kosong').should('be.visible');
     cy.contains('button', posProduct.code).should('contain.text', 'Stok: 17');
   });
 
@@ -331,7 +428,7 @@ describe('Modul 4: Transaksi Kasir POS (Tunai, QRIS, Diskon, Stok & Anti-Price T
 
     // Saat keranjang kosong, kedua tombol pembayaran wajib terkunci (disabled)
     cy.contains('button', 'Bayar Tunai').should('be.disabled');
-    cy.contains('button', 'Bayar QRIS').should('be.disabled');
+    cy.contains('button', 'Bayar Nontunai').should('be.disabled');
 
     // Tambahkan produk uji (sisa stok saat ini = 17 unit)
     cy.get(searchInputSelector).clear().type(posProduct.code, { delay: 0 });
