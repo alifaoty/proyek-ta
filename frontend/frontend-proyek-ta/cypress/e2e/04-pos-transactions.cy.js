@@ -297,7 +297,7 @@ describe('Modul 4: Transaksi Kasir POS (Tunai, QRIS, Diskon, Stok & Anti-Price T
 
     cy.intercept('GET', '**/api/products*').as('reloadAfterQris');
 
-    cy.contains('button', 'Bayar QRIS').click();
+    cy.contains('button', 'Bayar Nontunai').click();
 
     cy.wait('@qrisCheckout').then(({ response }) => {
       expect(response.statusCode).to.eq(201);
@@ -331,7 +331,7 @@ describe('Modul 4: Transaksi Kasir POS (Tunai, QRIS, Diskon, Stok & Anti-Price T
 
     // Saat keranjang kosong, kedua tombol pembayaran wajib terkunci (disabled)
     cy.contains('button', 'Bayar Tunai').should('be.disabled');
-    cy.contains('button', 'Bayar QRIS').should('be.disabled');
+    cy.contains('button', 'Bayar Nontunai').should('be.disabled');
 
     // Tambahkan produk uji (sisa stok saat ini = 17 unit)
     cy.get(searchInputSelector).clear().type(posProduct.code, { delay: 0 });

@@ -11,3 +11,9 @@ export const getTransactions = (params) =>
 
 export const getTransactionById = (id) =>
   axiosClient.get(`/transactions/${id}`);
+
+export const getTransactionStatus = (invoiceCode) =>
+  axiosClient.get(`/transactions/${encodeURIComponent(invoiceCode)}/status`);
+
+export const cancelDigitalTransaction = (invoiceCode) =>
+  axiosClient.post(`/transactions/${encodeURIComponent(invoiceCode)}/cancel`);
