@@ -569,4 +569,155 @@ describe('Modul 4: Transaksi Kasir POS (Tunai, QRIS, Diskon, Stok & Anti-Price T
       });
     });
   });
+
+  it('POS-07: Keamanan & Idempotensi Webhook Xendit menolak x-callback-token salah (401) serta hanya memotong stok 1 kali saat PAID dikirim berulang (200)', () => {
+    cy.env(['XENDIT_WEBHOOK_TOKEN'], { log: false }).then(
+      ({ XENDIT_WEBHOOK_TOKEN: webhookToken }) => {
+        expect(
+          webhookToken,
+          'XENDIT_WEBHOOK_TOKEN wajib terbaca dari backend .env'
+        )
+          .to.be.a('string')
+          .and.not.be.empty;
+
+        cy.apiLogin(ADMIN.email, ADMIN.password).then((adminToken) => {
+          // 1. Ambil stok aktual sebelum membuat tagihan non-tunai
+          cy.request({
+            method: 'GET',
+            url: `${API_BASE_URL}/products/${posProduct.id}`,
+            headers: { Authorization: `Bearer ${adminToken}` },
+          }).then((beforeProdRes) => {
+            expect(beforeProdRes.status).to.eq(200);
+            const stockBefore = beforeProdRes.body.data.current_stock;
+
+            // 2. Buat 1 transaksi non-tunai baru berstatus 'pending' (qty = 1)
+            cy.request({
+              method: 'POST',
+              url: `${API_BASE_URL}/transactions/charge-qris`,
+              headers: { Authorization: `Bearer ${adminToken}` },
+              body: {
+                payment_method: 'qris',
+                discount: 0,
+                items: [
+                  {
+                    product_id: posProduct.id,
+                    quantity: 1,
+                    unit_price: posProduct.sellingPrice,
+                  },
+                ],
+              },
+            }).then((chargeRes) => {
+              expect(chargeRes.status).to.eq(201);
+              const trxId = chargeRes.body.data.id;
+              const invoiceCode = chargeRes.body.data.invoice_code;
+              const xenditId = `xnd-cy-webhook-${Date.now()}`;
+
+              const webhookPayload = {
+                id: xenditId,
+                external_id: invoiceCode,
+                status: 'PAID',
+                amount: posProduct.sellingPrice,
+                currency: 'IDR',
+                payment_method: 'QRIS',
+                payment_channel: 'QRIS',
+              };
+
+              // 3. Uji Negatif: x-callback-token salah -> wajib ditolak 401 Unauthorized & stok tidak berubah
+              cy.request({
+                method: 'POST',
+                url: `${API_BASE_URL}/payment/xendit-webhook`,
+                headers: {
+                  'x-callback-token': 'token_palsu_tidak_sah_12345',
+                },
+                body: webhookPayload,
+                failOnStatusCode: false,
+              }).then((unauthRes) => {
+                expect(unauthRes.status).to.eq(401);
+                expect(unauthRes.body.success).to.eq(false);
+              });
+
+              cy.request({
+                method: 'GET',
+                url: `${API_BASE_URL}/products/${posProduct.id}`,
+                headers: { Authorization: `Bearer ${adminToken}` },
+              }).then((stillPendingProdRes) => {
+                expect(stillPendingProdRes.body.data.current_stock).to.eq(
+                  stockBefore
+                );
+              });
+
+              // 4. Uji Positif (Webhook #1): token valid + status PAID -> 200 OK, status 'settlement', stok berkurang 1
+              cy.request({
+                method: 'POST',
+                url: `${API_BASE_URL}/payment/xendit-webhook`,
+                headers: {
+                  'x-callback-token': webhookToken,
+                },
+                body: webhookPayload,
+              }).then((firstPaidRes) => {
+                expect(firstPaidRes.status).to.eq(200);
+                expect(firstPaidRes.body.success).to.eq(true);
+                expect(firstPaidRes.body.data.invoice_code).to.eq(invoiceCode);
+                expect(firstPaidRes.body.data.payment_status).to.eq(
+                  'settlement'
+                );
+              });
+
+              cy.request({
+                method: 'GET',
+                url: `${API_BASE_URL}/products/${posProduct.id}`,
+                headers: { Authorization: `Bearer ${adminToken}` },
+              }).then((afterFirstPaidProdRes) => {
+                expect(afterFirstPaidProdRes.body.data.current_stock).to.eq(
+                  stockBefore - 1
+                );
+              });
+
+              // 5. Uji Idempotensi (Webhook #2 duplikat): ditembak ulang -> tetap 200 OK, stok TIDAK berkurang lagi
+              cy.request({
+                method: 'POST',
+                url: `${API_BASE_URL}/payment/xendit-webhook`,
+                headers: {
+                  'x-callback-token': webhookToken,
+                },
+                body: webhookPayload,
+              }).then((secondPaidRes) => {
+                expect(secondPaidRes.status).to.eq(200);
+                expect(secondPaidRes.body.success).to.eq(true);
+                expect(secondPaidRes.body.data.payment_status).to.eq(
+                  'settlement'
+                );
+                expect(secondPaidRes.body.message).to.include(
+                  'sudah berstatus settlement'
+                );
+              });
+
+              cy.request({
+                method: 'GET',
+                url: `${API_BASE_URL}/products/${posProduct.id}`,
+                headers: { Authorization: `Bearer ${adminToken}` },
+              }).then((afterSecondPaidProdRes) => {
+                expect(afterSecondPaidProdRes.body.data.current_stock).to.eq(
+                  stockBefore - 1
+                );
+              });
+
+              // 6. Pastikan detail nota di DB tercatat settlement dengan paid_at terisi
+              cy.request({
+                method: 'GET',
+                url: `${API_BASE_URL}/transactions/${trxId}`,
+                headers: { Authorization: `Bearer ${adminToken}` },
+              }).then((trxDetailRes) => {
+                expect(trxDetailRes.status).to.eq(200);
+                expect(trxDetailRes.body.data.payment_status).to.eq(
+                  'settlement'
+                );
+                expect(trxDetailRes.body.data.paid_at).to.not.equal(null);
+              });
+            });
+          });
+        });
+      }
+    );
+  });
 });
