@@ -28,6 +28,19 @@ export default defineConfig({
     baseUrl: 'http://localhost:5173',
     viewportWidth: 1280,
     viewportHeight: 720,
+    env: {
+      apiUrl: 'http://localhost:5000/api',
+      users: {
+        admin: {
+          email: 'admin@tokobanvelg.com',
+          password: 'password123',
+        },
+        owner: {
+          email: 'owner@tokobanvelg.com',
+          password: 'password123',
+        },
+      },
+    },
     setupNodeEvents(_on, config) {
       if (!config.env.XENDIT_WEBHOOK_TOKEN) {
         config.env.XENDIT_WEBHOOK_TOKEN =
