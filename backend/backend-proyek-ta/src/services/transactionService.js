@@ -1,4 +1,5 @@
 const { HttpError } = require('../utils/httpHelper');
+const { isValidAmount } = require('../utils/validators');
 
 /**
  * Mengunci baris produk secara berurutan (FOR UPDATE), memvalidasi stok fisik,
@@ -150,6 +151,9 @@ const settleDigitalTransaction = async (
     paymentReferenceId = null,
     paymentMethod = null,
     callbackPayload = null,
+    paidAmount = undefined,
+    currency = undefined,
+    requireAmountValidation = false,
     actorId = null,
     mutationNotePrefix = 'Penjualan Kasir POS (Non-Tunai)',
   }
@@ -200,6 +204,34 @@ const settleDigitalTransaction = async (
       400,
       `Transaksi ${invoiceCode} berstatus '${trx.payment_status}' dan tidak dapat dilunasi.`
     );
+  }
+
+  if (requireAmountValidation) {
+    if (
+      currency !== undefined &&
+      currency !== null &&
+      String(currency).trim() !== '' &&
+      String(currency).trim().toUpperCase() !== 'IDR'
+    ) {
+      throw new HttpError(
+        400,
+        `Mata uang pembayaran webhook tidak valid (${currency}); wajib IDR.`
+      );
+    }
+
+    if (!isValidAmount(paidAmount)) {
+      throw new HttpError(
+        400,
+        'Nominal pembayaran pada webhook tidak valid atau tidak disertakan.'
+      );
+    }
+
+    if (Number(paidAmount) < Number(trx.grand_total)) {
+      throw new HttpError(
+        400,
+        `Nominal pembayaran (${Number(paidAmount)}) lebih kecil dari total tagihan (${Number(trx.grand_total)}).`
+      );
+    }
   }
 
   const [itemRows] = await conn.execute(

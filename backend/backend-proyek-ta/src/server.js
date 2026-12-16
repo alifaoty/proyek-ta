@@ -17,6 +17,7 @@ const dashboardRoutes = require('./routes/dashboardRoutes');
 const webhookRoutes = require('./routes/webhookRoutes');
 
 const app = express();
+app.set('trust proxy', 1);
 app.disable('etag');
 
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || 'http://localhost:5173')
@@ -38,10 +39,10 @@ app.get('/api/health', async (req, res) => {
       data: rows
     });
   } catch (error) {
+    console.error('Health check DB error:', error.message);
     res.status(500).json({
       success: false,
       message: 'Database tidak dapat diakses',
-      error: error.message
     });
   }
 });
