@@ -1,5 +1,6 @@
 const path = require('path');
 const mysql = require('mysql2/promise');
+const { DEFAULT_MIN_VERSION } = require('tls');
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 
 const pool = mysql.createPool({
@@ -8,7 +9,7 @@ const pool = mysql.createPool({
   user: process.env.DB_USER || 'root',
   password: process.env.DB_PASS || '',
   database: process.env.DB_NAME || 'db_proyek_ta',
-  ...(process.env.DB_SSL === 'true' ? { ssl: { rejectUnauthorized: false } } : {}),
+  ssl: process.env.DB_SSL === 'true' ? { minVersion: DEFAULT_MIN_VERSION, rejectUnauthorized: true } : undefined,
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0
