@@ -1,28 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  PackageOpen,
-  RefreshCw,
-  Search,
-  X,
-} from 'lucide-react';
-import { getProducts } from '../../api/productApi';
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, PackageOpen, RefreshCw, Search, X } from "lucide-react";
+import { getProducts } from "../../api/productApi";
 import {
   cancelDigitalTransaction,
   createQrisTransaction,
-} from '../../api/transactionApi';
-import SegmentedTabs from '../../components/common/SegmentedTabs';
-import ToastNotification from '../../components/common/ToastNotification';
-import { POS_TABS as TABS } from '../../constants/productConstants';
-import useAuth from '../../hooks/useAuth';
-import usePosCart from '../../hooks/usePosCart';
-import useToast from '../../hooks/useToast';
-import CashPaymentModal from './CashPaymentModal';
-import POSCartPanel from './POSCartPanel';
-import POSProductCard from './POSProductCard';
-import ReceiptModal from './ReceiptModal';
+} from "../../api/transactionApi";
+import SegmentedTabs from "../../components/common/SegmentedTabs";
+import ToastNotification from "../../components/common/ToastNotification";
+import { POS_TABS as TABS } from "../../constants/productConstants";
+import useAuth from "../../hooks/useAuth";
+import usePosCart from "../../hooks/usePosCart";
+import useToast from "../../hooks/useToast";
+import CashPaymentModal from "./CashPaymentModal";
+import POSCartPanel from "./POSCartPanel";
+import POSProductCard from "./POSProductCard";
+import ReceiptModal from "./ReceiptModal";
 
-const isSecondCondition = (cond) => cond === 'bekas';
+const isSecondCondition = (cond) => cond === "bekas";
 
 export default function POSPage() {
   const { user } = useAuth();
@@ -31,8 +25,8 @@ export default function POSPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
 
-  const [search, setSearch] = useState('');
-  const [tab, setTab] = useState('all');
+  const [search, setSearch] = useState("");
+  const [tab, setTab] = useState("all");
 
   const {
     draftCode,
@@ -90,16 +84,16 @@ export default function POSPage() {
         return false;
       if (activeTab?.condition) {
         if (
-          activeTab.condition === 'bekas' &&
+          activeTab.condition === "bekas" &&
           !isSecondCondition(p.item_condition)
         )
           return false;
-        if (activeTab.condition === 'baru' && p.item_condition !== 'baru')
+        if (activeTab.condition === "baru" && p.item_condition !== "baru")
           return false;
       }
       if (kw) {
         const haystack =
-          `${p.code} ${p.name} ${p.ring_size} ${p.specification || ''}`.toLowerCase();
+          `${p.code} ${p.name} ${p.ring_size} ${p.specification || ""}`.toLowerCase();
         if (!haystack.includes(kw)) return false;
       }
       return true;
@@ -124,7 +118,7 @@ export default function POSPage() {
     setReceiptData(receipt);
     setShowReceiptModal(true);
 
-    if (receipt?.payment_status === 'settlement') {
+    if (receipt?.payment_status === "settlement") {
       clearCart();
       loadCatalog();
     }
@@ -137,17 +131,16 @@ export default function POSPage() {
         prev
           ? {
               ...prev,
-              payment_status: 'settlement',
-              payment_method:
-                settledData.payment_method || prev.payment_method,
+              payment_status: "settlement",
+              payment_method: settledData.payment_method || prev.payment_method,
               paid_at: settledData.paid_at || new Date().toISOString(),
             }
-          : prev
+          : prev,
       );
       clearCart();
       loadCatalog();
     },
-    [clearCart, loadCatalog]
+    [clearCart, loadCatalog],
   );
 
   // Handler saat kasir membatalkan tagihan non-tunai yang masih pending (keranjang & diskon tetap utuh, kecuali ternyata sudah lunas)
@@ -165,7 +158,7 @@ export default function POSPage() {
     // Jika ternyata pelanggan sudah membayar di Xendit tepat sebelum batal, jangan tutup modal sebagai batal
     if (
       resBody.already_paid === true ||
-      txData.payment_status === 'settlement'
+      txData.payment_status === "settlement"
     ) {
       return resBody;
     }
@@ -179,10 +172,10 @@ export default function POSPage() {
   const handleChargeQris = async () => {
     if (cartItems.length === 0 || hasOverStock) return;
     setQrisLoading(true);
-    setStockWarning('');
+    setStockWarning("");
     try {
       const payload = {
-        payment_method: 'qris',
+        payment_method: "qris",
         discount: discountNum,
         items: cartItems.map((item) => ({
           product_id: item.id,
@@ -199,9 +192,9 @@ export default function POSPage() {
           id: resultData.id,
           invoice_code: resultData.invoice_code,
           created_at: new Date().toISOString(),
-          cashier_name: user?.name || 'Kasir',
-          payment_method: resultData.payment_method || 'qris',
-          payment_status: resultData.payment_status || 'pending',
+          cashier_name: user?.name || "Kasir",
+          payment_method: resultData.payment_method || "qris",
+          payment_status: resultData.payment_status || "pending",
           payment_reference_id: resultData.payment_reference_id || null,
           invoice_url: resultData.invoice_url || null,
           subtotal: resultData.subtotal ?? subtotal,
@@ -218,12 +211,12 @@ export default function POSPage() {
         });
       } else {
         setStockWarning(
-          response.data?.message || 'Gagal menerbitkan tagihan QRIS.'
+          response.data?.message || "Gagal menerbitkan tagihan QRIS.",
         );
       }
     } catch (err) {
       setStockWarning(
-        err.response?.data?.message || 'Gagal menerbitkan tagihan QRIS.'
+        err.response?.data?.message || "Gagal menerbitkan tagihan QRIS.",
       );
     } finally {
       setQrisLoading(false);
@@ -281,7 +274,7 @@ export default function POSPage() {
               {search && (
                 <button
                   type="button"
-                  onClick={() => setSearch('')}
+                  onClick={() => setSearch("")}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
                   aria-label="Bersihkan pencarian"
                 >
@@ -349,7 +342,7 @@ export default function POSPage() {
         {/* PANEL KANAN (35%): Keranjang Kasir & Panel Checkout */}
         <POSCartPanel
           draftCode={draftCode}
-          cashierName={user?.name || 'Admin'}
+          cashierName={user?.name || "Admin"}
           cartItems={cartItems}
           stockWarning={stockWarning}
           hasOverStock={hasOverStock}
@@ -374,7 +367,7 @@ export default function POSPage() {
           subtotal={subtotal}
           discount={discountNum}
           cartItems={cartItems}
-          cashierName={user?.name || 'Kasir'}
+          cashierName={user?.name || "Kasir"}
           paidAmount={paidAmount}
           setPaidAmount={setPaidAmount}
           onClose={() => setCashModalOpen(false)}
