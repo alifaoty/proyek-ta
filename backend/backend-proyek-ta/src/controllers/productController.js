@@ -1,7 +1,7 @@
 const db = require('../config/database');
 const { logAudit } = require('../utils/auditLogger');
 const { fail, getActorId, handleControllerError } = require('../utils/httpHelper');
-const { isValidId } = require('../utils/validators');
+const { isNonNegInt, isNonNegNumber, isValidId } = require('../utils/validators');
 
 const CATEGORIES = ['ban', 'velg'];
 const CONDITIONS = ['baru', 'bekas'];
@@ -43,17 +43,15 @@ const validatePayload = (body) => {
   if (!RING_SIZES.includes(ringSize)) return { error: 'Ukuran ring wajib diisi (R13 sampai R20)' };
   if (specification && specification.length > 100) return { error: 'Spesifikasi maksimal 100 karakter' };
 
-  const isNum = (v) => v !== '' && v !== null && v !== undefined && Number.isFinite(Number(v));
-
-  if (!isNum(body.purchase_price) || Number(body.purchase_price) < 0)
+  if (!isNonNegNumber(body.purchase_price))
     return { error: 'Harga beli wajib berupa angka tidak negatif' };
-  if (!isNum(body.selling_price) || Number(body.selling_price) < 0)
+  if (!isNonNegNumber(body.selling_price))
     return { error: 'Harga jual wajib berupa angka tidak negatif' };
   if (Number(body.selling_price) < Number(body.purchase_price))
     return { error: 'Harga jual tidak boleh lebih rendah dari harga beli' };
 
   const stockRaw = body.current_stock === undefined ? 0 : body.current_stock;
-  if (!isNum(stockRaw) || Number(stockRaw) < 0 || !Number.isInteger(Number(stockRaw)))
+  if (!isNonNegInt(stockRaw))
     return { error: 'Stok harus berupa bilangan bulat tidak negatif' };
 
   return {

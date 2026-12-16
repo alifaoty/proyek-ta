@@ -22,7 +22,7 @@ import POSCartPanel from './POSCartPanel';
 import POSProductCard from './POSProductCard';
 import ReceiptModal from './ReceiptModal';
 
-const isSecondCondition = (cond) => cond === 'second' || cond === 'bekas';
+const isSecondCondition = (cond) => cond === 'bekas';
 
 export default function POSPage() {
   const { user } = useAuth();

@@ -77,6 +77,9 @@ const handleXenditWebhook = async (req, res) => {
         paymentReferenceId: xenditInvoiceId,
         paymentMethod: resolveDbPaymentMethod(body),
         callbackPayload: body,
+        paidAmount: body.paid_amount ?? body.amount,
+        currency: body.currency,
+        requireAmountValidation: true,
         mutationNotePrefix: 'Penjualan Kasir POS (Xendit)',
       });
 
