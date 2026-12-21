@@ -1,7 +1,7 @@
 import { NavLink } from 'react-router-dom';
 import {
-  ArrowDownToLine, ArrowUpFromLine, Boxes, ClipboardCheck, ClipboardList, LayoutDashboard,
-  LogOut, Receipt, ShoppingCart, Wallet, X,
+  ArrowDownToLine, ArrowUpFromLine, Boxes, ClipboardList, FileBarChart2, History,
+  LayoutDashboard, LogOut, ShieldCheck, ShoppingCart, Wallet, X,
 } from 'lucide-react';
 import useAuth from '../../hooks/useAuth';
 
@@ -9,15 +9,16 @@ const OPERASIONAL = [
   { to: '/master-products', label: 'Master Produk', icon: Boxes },
   { to: '/pos', label: 'Penjualan (POS)', icon: ShoppingCart },
   { to: '/inventory/inbound', label: 'Penerimaan Barang', icon: ArrowDownToLine },
-  { to: '/inventory/outbound', label: 'Mutasi Persediaan', icon: ArrowUpFromLine },
+  { to: '/inventory/outbound', label: 'Barang Keluar', icon: ArrowUpFromLine },
   { to: '/inventory/stock-opname', label: 'Stok Opname', icon: ClipboardList },
 ];
 
 const OWNER_ONLY = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/owner/stock-approvals', label: 'Persetujuan Stok Opname', icon: ClipboardCheck },
+  { to: '/owner/stock-approvals', label: 'Persetujuan Stok Opname', icon: ShieldCheck },
+  { to: '/owner/mutation-history', label: 'Riwayat Log Mutasi Stok', icon: History },
   { to: '/expenses', label: 'Biaya Operasional', icon: Wallet },
-  { to: '/reports', label: 'Laporan & Audit', icon: Receipt },
+  { to: '/reports', label: 'Laporan & Audit', icon: FileBarChart2 },
 ];
 
 function NavItem({ to, label, icon: Icon, onNavigate }) {

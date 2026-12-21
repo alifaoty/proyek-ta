@@ -10,6 +10,7 @@ import OutboundPage from './pages/inventory/OutboundPage';
 import StockOpnamePage from './pages/inventory/StockOpnamePage';
 import OwnerDashboardPage from './pages/owner/OwnerDashboardPage';
 import StockApprovalPage from './pages/owner/StockApprovalPage';
+import MutationHistoryPage from './pages/owner/MutationHistoryPage';
 import ExpensesPage from './pages/owner/ExpensesPage';
 import ReportsPage from './pages/owner/ReportsPage';
 import POSPage from './pages/pos/POSPage';
@@ -38,6 +39,7 @@ function App() {
                 <Route path="/dashboard" element={<OwnerDashboardPage />} />
                 <Route path="/owner/stock-approvals" element={<StockApprovalPage />} />
                 <Route path="/approval-opname" element={<Navigate to="/owner/stock-approvals" replace />} />
+                <Route path="/owner/mutation-history" element={<MutationHistoryPage />} />
                 <Route path="/expenses" element={<ExpensesPage />} />
                 <Route path="/owner/expenses" element={<ExpensesPage />} />
                 <Route path="/reports" element={<ReportsPage />} />

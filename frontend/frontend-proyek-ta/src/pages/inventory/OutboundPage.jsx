@@ -5,21 +5,16 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { getProducts } from '../../api/productApi';
-import { createOutbound, getMutations } from '../../api/inventoryApi';
+import { createOutbound } from '../../api/inventoryApi';
 import ToastNotification from '../../components/common/ToastNotification';
 import { OUTBOUND_REASONS as REASONS } from '../../constants/productConstants';
-import useAuth from '../../hooks/useAuth';
 import useToast from '../../hooks/useToast';
 import { inputCls } from '../../utils/formatters';
 import { validateOutboundForm } from '../../utils/inventoryValidator';
-import MutationHistoryTable from './MutationHistoryTable';
 
 const EMPTY = { product_id: '', quantity: '', reason: '', notes: '' };
 
 export default function OutboundPage() {
-  const { user } = useAuth();
-  const isOwner = user?.role === 'owner';
-
   const [products, setProducts] = useState([]);
   const [form, setForm] = useState(EMPTY);
   const [errors, setErrors] = useState({});
@@ -28,45 +23,15 @@ export default function OutboundPage() {
   const [saving, setSaving] = useState(false);
   const { toast, showToast } = useToast();
 
-  // State Tabel Riwayat Log Mutasi Persediaan (Khusus Owner)
-  const [mutations, setMutations] = useState([]);
-  const [loadingMutations, setLoadingMutations] = useState(isOwner);
-  const [typeFilter, setTypeFilter] = useState('');
-  const [productFilter, setProductFilter] = useState('');
-
   const loadProducts = useCallback(() => {
     getProducts()
       .then((res) => setProducts(res.data.data || []))
       .catch(() => setLoadError('Gagal memuat daftar produk.'));
   }, []);
 
-  const loadMutations = useCallback(async () => {
-    if (!isOwner) return;
-    await Promise.resolve();
-    try {
-      const params = {};
-      if (typeFilter) params.mutation_type = typeFilter;
-      if (productFilter) params.product_id = productFilter;
-      const res = await getMutations(params);
-      setMutations(res.data.data || []);
-    } catch {
-      setLoadError('Gagal memuat riwayat kartu stok mutasi persediaan.');
-    } finally {
-      setLoadingMutations(false);
-    }
-  }, [isOwner, typeFilter, productFilter]);
-
   useEffect(() => {
     loadProducts();
   }, [loadProducts]);
-
-  useEffect(() => {
-    if (!isOwner) return;
-    const timer = setTimeout(() => {
-      loadMutations();
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [isOwner, loadMutations]);
 
   const product = useMemo(
     () => products.find((p) => String(p.id) === form.product_id),
@@ -98,10 +63,6 @@ export default function OutboundPage() {
       );
       setForm(EMPTY);
       loadProducts();
-      if (isOwner) {
-        setLoadingMutations(true);
-        loadMutations();
-      }
     } catch (err) {
       setApiError(
         err.response?.data?.message || 'Gagal menyimpan mutasi keluar.'
@@ -118,23 +79,15 @@ export default function OutboundPage() {
       <div className="flex flex-wrap items-center justify-between gap-3 text-left">
         <div>
           <h1 className="text-lg font-bold text-slate-900 tracking-tight flex items-center gap-2">
-            <span>Mutasi Persediaan</span>
+            <span>Barang Keluar</span>
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            {isOwner
-              ? 'Catat pengeluaran barang di luar kasir serta pantau seluruh riwayat mutasi stok (masuk, penjualan, keluar non-penjualan, dan opname).'
-              : 'Catat pengeluaran barang non-penjualan di luar kasir (retur rusak, pemakaian internal bengkel, peminjaman, atau kehilangan).'}
+            Catat pengeluaran barang non-penjualan di luar kasir (retur rusak, pemakaian internal bengkel, peminjaman, atau kehilangan).
           </p>
         </div>
         <button
           type="button"
-          onClick={() => {
-            loadProducts();
-            if (isOwner) {
-              setLoadingMutations(true);
-              loadMutations();
-            }
-          }}
+          onClick={loadProducts}
           className="h-9 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
         >
           <RefreshCw className="w-3.5 h-3.5" />
@@ -142,7 +95,7 @@ export default function OutboundPage() {
         </button>
       </div>
 
-      {/* BAGIAN ATAS: Form Mutasi Keluar Non-Penjualan */}
+      {/* Form Barang Keluar Non-Penjualan */}
       <form
         className="max-w-3xl space-y-4 text-left"
         onSubmit={submit}
@@ -156,7 +109,7 @@ export default function OutboundPage() {
 
         <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm overflow-hidden">
           <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-600">
-            Form Mutasi Keluar (Non-Penjualan)
+            Form Barang Keluar (Non-Penjualan)
           </div>
 
           <div className="p-4 sm:p-5 space-y-4">
@@ -296,25 +249,6 @@ export default function OutboundPage() {
           </div>
         </div>
       </form>
-
-      {/* BAGIAN BAWAH: Tabel Riwayat Log Mutasi Persediaan (Khusus Owner) */}
-      {isOwner && (
-        <MutationHistoryTable
-          products={products}
-          mutations={mutations}
-          loadingMutations={loadingMutations}
-          productFilter={productFilter}
-          typeFilter={typeFilter}
-          onProductFilterChange={(val) => {
-            setLoadingMutations(true);
-            setProductFilter(val);
-          }}
-          onTypeFilterChange={(val) => {
-            setLoadingMutations(true);
-            setTypeFilter(val);
-          }}
-        />
-      )}
 
       <ToastNotification toast={toast} />
     </div>
