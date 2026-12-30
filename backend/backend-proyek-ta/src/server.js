@@ -15,6 +15,7 @@ const expenseRoutes = require('./routes/expenseRoutes');
 const reportRoutes = require('./routes/reportRoutes');
 const dashboardRoutes = require('./routes/dashboardRoutes');
 const webhookRoutes = require('./routes/webhookRoutes');
+const userRoutes = require('./routes/userRoutes');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -73,6 +74,9 @@ app.use('/api/dashboard', dashboardRoutes);
 
 // Registrasi rute publik webhook pembayaran Xendit
 app.use('/api/payment', webhookRoutes);
+
+// Registrasi rute modul manajemen pengguna (Khusus Owner)
+app.use('/api/users', userRoutes);
 
 const PORT = process.env.PORT || 5000;
 

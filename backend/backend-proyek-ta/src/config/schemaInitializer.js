@@ -67,6 +67,17 @@ async function initializeSchemas() {
   } catch (err) {
     console.warn('Info pemeriksaan skema stock_mutation_logs:', err.message);
   }
+
+  try {
+    const [userCols] = await db.query("SHOW COLUMNS FROM users LIKE 'is_active'");
+    if (userCols.length === 0) {
+      await db.query(
+        'ALTER TABLE users ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1 AFTER role'
+      );
+    }
+  } catch (err) {
+    console.warn('Info pemeriksaan skema users.is_active:', err.message);
+  }
 }
 
 module.exports = { initializeSchemas };

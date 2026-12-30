@@ -13,6 +13,7 @@ import StockApprovalPage from './pages/owner/StockApprovalPage';
 import MutationHistoryPage from './pages/owner/MutationHistoryPage';
 import ExpensesPage from './pages/owner/ExpensesPage';
 import ReportsPage from './pages/owner/ReportsPage';
+import UserManagementPage from './pages/owner/UserManagementPage';
 import POSPage from './pages/pos/POSPage';
 
 function App() {
@@ -45,6 +46,7 @@ function App() {
                 <Route path="/reports" element={<ReportsPage />} />
                 <Route path="/reports/financial" element={<ReportsPage />} />
                 <Route path="/reports/audit-trail" element={<ReportsPage />} />
+                <Route path="/owner/users" element={<UserManagementPage />} />
               </Route>
             </Route>
           </Route>
