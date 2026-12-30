@@ -1,9 +1,13 @@
+import { useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
   ArrowDownToLine, ArrowUpFromLine, Boxes, ClipboardList, FileBarChart2, History,
-  LayoutDashboard, LogOut, ShieldCheck, ShoppingCart, Wallet, X,
+  KeyRound, LayoutDashboard, LogOut, ShieldCheck, ShoppingCart, UserCog, Wallet, X,
 } from 'lucide-react';
 import useAuth from '../../hooks/useAuth';
+import useToast from '../../hooks/useToast';
+import ToastNotification from '../common/ToastNotification';
+import ChangePasswordModal from './ChangePasswordModal';
 
 const OPERASIONAL = [
   { to: '/master-products', label: 'Master Produk', icon: Boxes },
@@ -19,6 +23,7 @@ const OWNER_ONLY = [
   { to: '/owner/mutation-history', label: 'Riwayat Log Mutasi Stok', icon: History },
   { to: '/expenses', label: 'Biaya Operasional', icon: Wallet },
   { to: '/reports', label: 'Laporan & Audit', icon: FileBarChart2 },
+  { to: '/owner/users', label: 'Manajemen User', icon: UserCog },
 ];
 
 function NavItem({ to, label, icon: Icon, onNavigate }) {
@@ -42,8 +47,11 @@ function NavItem({ to, label, icon: Icon, onNavigate }) {
 
 export default function Sidebar({ open = false, onClose }) {
   const { user, logout } = useAuth();
+  const [showChangePassword, setShowChangePassword] = useState(false);
+  const { toast, showToast } = useToast();
 
   return (
+    <>
     <aside
       className={`fixed inset-y-0 left-0 z-30 w-64 bg-slate-900 text-slate-200 border-r border-slate-800 flex flex-col font-sans transition-transform duration-200 ease-out md:translate-x-0 ${
         open ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
@@ -119,16 +127,40 @@ export default function Sidebar({ open = false, onClose }) {
             {user?.role}
           </span>
         </div>
-        <button
-          type="button"
-          onClick={logout}
-          title="Keluar dari Sistem"
-          aria-label="Keluar dari Sistem"
-          className="p-2 rounded-lg text-slate-400 hover:bg-rose-500/10 hover:text-rose-400 transition shrink-0"
-        >
-          <LogOut className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowChangePassword(true)}
+            title="Ganti Kata Sandi"
+            aria-label="Ganti Kata Sandi"
+            className="p-2 rounded-lg text-slate-400 hover:bg-slate-800 hover:text-blue-400 transition cursor-pointer"
+          >
+            <KeyRound className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={logout}
+            title="Keluar dari Sistem"
+            aria-label="Keluar dari Sistem"
+            className="p-2 rounded-lg text-slate-400 hover:bg-rose-500/10 hover:text-rose-400 transition cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
       </div>
     </aside>
+
+    {showChangePassword && (
+      <ChangePasswordModal
+        onClose={() => setShowChangePassword(false)}
+        onSaved={(msg) => {
+          setShowChangePassword(false);
+          showToast(msg, 'success');
+        }}
+      />
+    )}
+
+    <ToastNotification toast={toast} />
+    </>
   );
 }

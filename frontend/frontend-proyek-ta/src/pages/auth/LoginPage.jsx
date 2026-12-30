@@ -36,11 +36,19 @@ export default function LoginPage() {
       await login(email.trim(), password);
     } catch (err) {
       const status = err.response?.status;
-      setError(
-        status === 401 || status === 400
-          ? 'Email atau kata sandi salah. Silakan coba lagi.'
-          : 'Koneksi terputus. Pastikan internet aktif dan coba beberapa saat lagi.'
-      );
+      const serverMessage = err.response?.data?.message;
+      if (status === 403 || status === 429) {
+        setError(
+          serverMessage ||
+            'Akun Anda telah dinonaktifkan. Hubungi Owner untuk mengaktifkan kembali.'
+        );
+      } else if (status === 401 || status === 400) {
+        setError('Email atau kata sandi salah. Silakan coba lagi.');
+      } else {
+        setError(
+          'Koneksi terputus. Pastikan internet aktif dan coba beberapa saat lagi.'
+        );
+      }
       setSubmitting(false);
     }
   };
