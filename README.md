@@ -18,23 +18,26 @@ Aplikasi web terpusat berbasis **Three-Tier Architecture** untuk pengelolaan sto
 
 ## Fitur Utama & Pembagian Hak Akses (RBAC)
 
-Sistem memisahkan hak akses pengguna di sisi UI (`ProtectedRoute`) maupun di sisi server (`authMiddleware` + `roleMiddleware`):
+Sistem memisahkan hak akses pengguna di sisi UI (`ProtectedRoute`) maupun di sisi server (`authMiddleware` dengan verifikasi JWT & status aktif akun `is_active` di database + `roleMiddleware`):
 
 ### 1. Peran `admin` (Kasir & Staf Operasional)
 - **Master Produk:** Pengelolaan katalog ban & velg (kode SKU, ukuran ring R13–R20, kondisi baru/bekas, harga beli/HPP, harga jual, dan filter stok).
-- **Barang Masuk (Inbound):** Pencatatan surat jalan penerimaan barang multi-item dari supplier yang otomatis menambah stok dan memperbarui harga beli secara atomik.
-- **Barang Keluar Non-Penjualan (Outbound):** Pencatatan barang keluar akibat retur/rusak, pemakaian internal, peminjaman, atau kehilangan.
+- **Penerimaan Barang (Inbound):** Pencatatan surat jalan penerimaan barang multi-item dari supplier yang otomatis menambah stok dan memperbarui harga beli secara atomik.
+- **Barang Keluar (Outbound Non-Penjualan):** Form khusus pencatatan barang keluar di luar kasir akibat retur/rusak, pemakaian internal, peminjaman, atau kehilangan.
 - **Kasir POS (Tunai & Xendit):**
   - **Tunai:** Kalkulasi kembalian, proteksi *anti-price tampering* di sisi server, pemotongan stok atomik, dan cetak struk.
   - **Non-Tunai (Xendit):** Penerbitan tagihan QRIS & Virtual Account (BCA, BNI, BRI, Mandiri), pemantauan status otomatis (*polling* & *webhook*), serta pembatalan tagihan berproteksi *anti-race condition*.
 - **Pengajuan Stock Opname:** Input hasil hitung fisik stok rak/gudang dengan isolasi riwayat pengajuan per akun Admin.
+- **Ganti Kata Sandi Mandiri:** Pembaruan kata sandi akun sendiri melalui modal di footer sidebar dengan verifikasi kata sandi lama.
 
 ### 2. Peran `owner` (Pemilik Toko)
 Memiliki seluruh akses operasional ditambah fitur pengendalian & finansial eksklusif:
 - **Dashboard Eksekutif Owner:** Ringkasan KPI omzet hari ini, omzet bulanan, laba kotor, biaya operasional, laba bersih, peringatan produk stok habis, dan antrean opname *pending*.
 - **Persetujuan Stock Opname (Approve / Reject):** Menyetujui atau menolak pengajuan selisih stok fisik dilengkapi proteksi *anti-stale stock overwrite* (`409 Conflict` bila stok sistem berubah sebelum disetujui).
+- **Riwayat Log Mutasi Stok:** Halaman khusus Owner untuk memantau seluruh kartu stok pergerakan barang (masuk, penjualan POS, keluar non-penjualan, dan penyesuaian opname) dilengkapi filter produk dan jenis mutasi.
 - **Biaya Operasional:** CRUD pencatatan pengeluaran toko per kategori.
-- **Laporan Terpadu & Audit Trail:** Laporan Laba Rugi, Kartu Mutasi Stok, dan Jejak Audit aktivitas pengguna dengan filter periode serta unduh **PDF** & **Excel (`.xlsx`)**.
+- **Laporan & Audit Trail:** Laporan Laba Rugi, Kartu Mutasi Stok, dan Jejak Audit aktivitas pengguna dengan filter periode serta unduh **PDF** & **Excel (`.xlsx`)**.
+- **Manajemen User & Reset Password:** Pengelolaan akun pengguna (tambah akun, edit nama/email/peran, reset kata sandi oleh Owner, serta penonaktifan & pencabutan akses *real-time* yang langsung memutus sesi aktif dan memblokir login ulang).
 
 ---
 
